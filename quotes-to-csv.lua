@@ -21,7 +21,7 @@
 
 local ROLE, SHARED_PTR, SOURCE = ...
 
-local VERSION = "0.1.0"
+local VERSION = "0.1.1"
 -- Twitch 開發者後台註冊的應用程式，用戶端類型要選「公開」（Public）。這不是密鑰，可以公開。
 local CLIENT_ID = "5l48ik10a7hdhkvs3ih2y7ru2lt8gr"
 -- 自動更新只從這裡下載，而且只裝用這把公鑰驗證得過的檔案。私鑰不在 GitHub 上，所以 repo 或帳號被盜也發不出更新。
