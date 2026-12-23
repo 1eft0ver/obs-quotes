@@ -14,8 +14,6 @@ If you used the old plugin, [Streamlabs-Chatbot-QuotesToCSV](https://github.com/
 
 Once you have a year of quotes, you can open a room at [quotes.etha.network](https://quotes.etha.network) and upload your `quotes.csv`. You and your viewers can look back on the year there and vote for the best quote. The site is in Traditional Chinese.
 
-> **Still in development (0.1.0):** connecting an account, automatic renewal, clips and chat replies have been tested with real accounts, but automatic updates haven't.
-
 ## What you need
 
 - Windows 10 or 11.
