@@ -1,0 +1,7 @@
+__pycache__/
+/dist/
+/.playwright-mcp/
+*.sync-conflict-*
+# 只給維護者自己的電腦用
+/handoffs/
+/CLAUDE.md
