@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from ctypes import c_char_p, c_int, c_size_t, c_uint32, c_void_p, c_wchar_p
 
@@ -40,6 +41,10 @@ user32.CreateDesktopW.argtypes, user32.CreateDesktopW.restype = [c_wchar_p, c_vo
 kernel32.CreateFileW.argtypes = [c_wchar_p, c_uint32, c_uint32, c_void_p, c_uint32, c_uint32, c_void_p]
 kernel32.CreateFileW.restype = c_void_p
 kernel32.CloseHandle.argtypes = [c_void_p]
+user32.CreateWindowStationW.argtypes, user32.CreateWindowStationW.restype = [c_wchar_p, c_uint32, c_uint32, c_void_p], c_void_p
+user32.SetProcessWindowStation.argtypes = user32.SetThreadDesktop.argtypes = user32.OpenClipboard.argtypes = [c_void_p]
+user32.GetClipboardData.restype = kernel32.GlobalLock.restype = c_void_p
+kernel32.GlobalLock.argtypes = [c_void_p]
 ntdll.LdrLockLoaderLock.argtypes, ntdll.LdrUnlockLoaderLock.argtypes = [c_uint32, c_void_p, c_void_p], [c_uint32, c_size_t]
 
 OK, CANCEL, RETRY, YES, NO = 1, 2, 4, 6, 7
@@ -133,10 +138,13 @@ class Case:
         self.tmp, self.twitch, self.host, self.script = tmp, Twitch(), None, SCRIPT
         self.csv = os.path.join(tmp, "中文 資料夾", "名言.csv")
         self.data = os.path.join(tmp, "data")
+        self.clipboard = os.path.join(tmp, "剪貼簿.txt")  # 測試不能動到使用者的剪貼簿
+        self.logs = os.path.join(tmp, "obs", "logs")
         self.auth_file, self.unsaved = os.path.join(self.data, "twitch-auth.bin"), os.path.join(self.data, "unsaved.csv")
         os.environ["QTC_TEST"] = json.dumps(
             {**self.twitch.endpoints(), "data_dir": self.data, "documents": os.path.join(tmp, "文件"), "no_browser": True,
-             "instance": str(os.getpid()), **test})
+             "clipboard": self.clipboard, "instance": str(os.getpid()), **test})
+        os.environ["QTC_PROFILE"] = os.path.join(tmp, "obs", "basic", "profiles", "test")
         load_dlls()
 
     def start(self, reload=False, **settings):
@@ -1299,6 +1307,113 @@ def case_bad_settings(c):
     c.stop()
 
 
+def case_report(c):
+    """「複製診斷資訊」：該有的都有，不該寄出去的都沒有。順便檢查出問題時記錄檔裡看得到原因"""
+    save(os.path.join(c.logs, "2026-01-01 20-00-00.txt"), "20:00:00.000: CPU Name: 祕密\r\n20:00:01.000: [quotes-to-csv] 上次開 OBS 的\r\n"
+         "20:00:02.000: ==== Streaming Start ====\r\n20:00:03.000: \t- source: '祕密' (window_capture)\r\n")
+    save(os.path.join(c.logs, "2026-01-02 20-00-00.txt"), "沒有關係的\r\n")
+    c.log = os.path.join(c.logs, "2026-01-03 20-00-00.txt")
+    with stderr_to(c.log):  # 假裝是 OBS 正在寫的記錄檔
+        report_problems(c)
+    c.stop()
+    os.remove(c.clipboard)
+    os.mkdir(c.clipboard)  # 複製不了
+    c.start(channel="streamer")
+    c.click("copy_report")
+    assert "沒辦法複製" in c.host.call("last", "report_help1")
+    c.stop()
+
+
+@contextlib.contextmanager
+def stderr_to(path):
+    before = os.dup(2)
+    with open(path, "wb") as f:
+        os.dup2(f.fileno(), 2)
+    try:
+        yield
+    finally:
+        os.dup2(before, 2)
+
+
+def report_problems(c):
+    lines = lambda: [line for line in read(c.log).splitlines() if "[quotes-to-csv]" in line]
+    logged = lambda text: wait(lambda: any(text in line for line in lines()), lambda: "記錄「%s」，現在有：%s" % (text, lines()), 20)
+    name = os.path.basename(os.path.expanduser("~"))
+    c.csv = os.path.join(c.tmp, name, "名言.csv")
+    c.link()
+    c.twitch.say("secret_viewer", "!名言 祕密的名言")
+    c.rows(1)
+    c.see("最後一則：祕密的名言")
+    opened = excel(c.csv)
+    c.twitch.say("secret_viewer", "!名言 祕密的名言")
+    c.see("檔案正被別的程式開著")
+    time.sleep(3.5)  # 會重試一次，不能又記一次
+    kernel32.CloseHandle(opened)
+    c.rows(2)
+    c.twitch.say("secret_viewer", "!名言 祕密的名言", source="2000")
+    c.host.call("change", "who_viewer", False)
+    time.sleep(0.5)
+    for _ in range(3):
+        c.twitch.say("secret_viewer", "!名言 祕密的名言")
+    c.host.call("change", "cooldown", 60)
+    time.sleep(0.5)
+    c.twitch.say("mod", "!名言 祕密的名言", role="moderator")
+    logged("still in the cooldown")
+    c.twitch.live = False
+    c.host.call("change", "cooldown", 0)
+    c.host.call("change", "allow_offline", False)
+    time.sleep(6)
+    c.twitch.say("mod", "!名言 祕密的名言", role="moderator")
+    logged("isn't live")
+    c.twitch.drop_chat()
+    logged("lost the connection")
+    c.see("已經連上 streamer 的聊天室")
+    page = c.click("copy_report")
+    assert "已經複製" in c.host.call("last", "report_help1")
+    report, version = read(c.clipboard), re.search(r'local VERSION = "(.*?)"', read(SCRIPT)).group(1)
+    for wanted in ("發生了什麼事", "大概幾點", "OBS Quotes " + version, "OBS 33.0.3, Windows 1", ", zh-TW\n", "● Twitch 已連結：streamer", "● 裡面有 2 則名言",
+                   "頻道網址或 Twitch ID = \n", "指令 = !名言\n", "/…/名言.csv\n", "[ ] 一般觀眾\n", "[x] 訂閱者\n", "[x] 建立剪輯", "長度（秒） = 60\n",
+                   "2026-01-01 20-00-00.txt\n20:00:01.000: [quotes-to-csv] 上次開 OBS 的\n20:00:02.000: ==== Streaming Start ====\n\n2026-01-03 20-00-00.txt\n",
+                   "[quotes-to-csv] version " + version, "recording chat #streamer as streamer"):
+        assert wanted in report, "少了「%s」：\n%s" % (wanted, report)
+    for wanted in ("can't write the CSV file: Windows error 32", "the CSV file can be written now", "ignored a command: sent in another channel",
+                   "ignored a command: the viewer's role isn't checked", "ignored a command: still in the cooldown", "ignored a command: the channel isn't live",
+                   "lost the connection to chat"):
+        assert report.count(wanted) == 1, "要剛好一次「%s」：\n%s" % (wanted, report)
+    for secret in ("祕密", "secret_viewer", "/%s/" % name, "\\%s\\" % name, *c.twitch.access, *c.twitch.refresh):
+        assert secret.lower() not in report.lower(), "不該有「%s」：\n%s" % (secret, report)
+    assert "祕密" in page  # 設定頁上照樣看得到最後一則
+
+
+def case_clipboard(c):
+    """真的剪貼簿。換到自己的 window station，那裡有另一個剪貼簿，不會動到使用者的"""
+    station = user32.CreateWindowStationW(None, 0, 0x37F, None)
+    assert station and user32.SetProcessWindowStation(station) and user32.SetThreadDesktop(user32.CreateDesktopW("qtc", None, None, 0, 0x10000000, None))
+    c.start(channel="streamer")
+    c.see("正在記錄 streamer")
+    ready, done = threading.Event(), threading.Event()
+
+    def someone_else():
+        assert user32.OpenClipboard(None)
+        ready.set()
+        done.wait()
+        user32.CloseClipboard()
+    other = threading.Thread(target=someone_else)
+    other.start()
+    ready.wait()
+    c.click("copy_report")
+    assert "沒辦法複製" in c.host.call("last", "report_help1")
+    done.set()
+    other.join()
+    c.click("copy_report")
+    assert "已經複製" in c.host.call("last", "report_help1")
+    assert user32.OpenClipboard(None)
+    text = ctypes.wstring_at(kernel32.GlobalLock(user32.GetClipboardData(13)))
+    user32.CloseClipboard()
+    assert text.startswith("發生了什麼事") and "\r\n● 正在記錄 streamer 的聊天室" in text and text.endswith("no log\r\n"), text
+    c.stop()
+
+
 def case_reload(c):
     c.start(channel="streamer")
     c.see("正在記錄 streamer")
@@ -1323,7 +1438,7 @@ def case_reload(c):
 # ---- 執行 ----
 
 # 太久沒聲音就問一聲的秒數（平常 60）；開 OBS 後多久檢查更新（平常 30）
-SPEED_UP = {"silent_connection": {"ping_after": 1}, "reconnect": {"ping_after": 5}, "update": {"update_after": 0.5}}
+SPEED_UP = {"silent_connection": {"ping_after": 1}, "reconnect": {"ping_after": 5}, "update": {"update_after": 0.5}, "clipboard": {"clipboard": False}}
 
 
 def run_case(name):

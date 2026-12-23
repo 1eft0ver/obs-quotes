@@ -12,6 +12,7 @@ import ctypes
 import glob
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -148,7 +149,7 @@ class Obs:
     def __init__(self, twitch):
         self.every.append(self)
         test = {**twitch.endpoints(), "data_dir": os.path.join(DATA, "設定"), "documents": os.path.join(DATA, "文件"), "no_browser": True,
-                "instance": "real-%d" % os.getpid()}
+                "clipboard": os.path.join(DATA, "剪貼簿.txt"), "instance": "real-%d" % os.getpid()}
         env = {**os.environ, "QTC_TEST": json.dumps(test), "QTC_PROBE": os.path.join(DATA, "probe.txt")}
         folder = os.path.join(COPY, "bin", "64bit")
         self.began = time.monotonic()
@@ -221,6 +222,22 @@ def settle(page):
         time.sleep(0.7)
         if is_there(field):
             return
+
+
+def report(page, button, copied, *wanted):
+    """按「複製診斷資訊」，看裡面有沒有這幾段字。這裡的剪貼簿是一個檔案"""
+    path = os.path.join(DATA, "剪貼簿.txt")
+    if os.path.exists(path):
+        os.remove(path)
+    settle(page)
+    click(page, button)
+    see(page, copied)
+    text = read(path)
+    missing = [w for w in wanted if w not in text]
+    assert not missing, "診斷資訊少了 %s：\n%s" % (missing, text)
+    home = os.path.basename(os.path.expanduser("~")).lower()
+    assert not any(s + home + s in text.lower() for s in "/\\"), "診斷資訊裡有 Windows 使用者名稱：\n" + text
+    return text
 
 
 def select_script(page, name):
@@ -463,6 +480,16 @@ def recording(shots, twitch):
     say("Twitch 卡住 6 秒：畫了 %d 格，掉 %d 格，平均每格 %.2f 毫秒" % (after[0] - before[0], after[1] - before[1], after[2]))
     assert after[1] == before[1], "掉格了"
 
+    # 回報問題用的
+    see(page, "最後一則：Twitch 卡住")
+    text = report(page, "複製診斷資訊", "已經複製", "發生了什麼事", ", zh-TW\n", "● 正在記錄 streamer 的聊天室", "● Twitch 已連結：streamer", "[x] 一般觀眾",
+                  "Loaded lua script: quotes-to-csv.lua", "[quotes-to-csv] version ", "[quotes-to-csv] recording chat #streamer as streamer",
+                  "ignored a command: the viewer's role isn't checked")
+    assert "Twitch 卡住" not in text and "helper" not in text and not any(t in text for t in [*twitch.access, *twitch.refresh]), text
+    write(os.path.join(shots, "11-診斷資訊.txt"), text)
+    see(page, "已經複製", "最後一則：Twitch 卡住")
+    say("按「複製診斷資訊」：有版本、狀態、設定和 OBS 記錄檔裡的 %d 行，沒有名言、觀眾和 token" % text.count("quotes-to-csv"))
+
     # 5. 切換場景群組。故意讓連結的對話框開著：腳本會在這時候被卸載
     see(page, "最後一則：Twitch 卡住")
     settle(page)
@@ -591,6 +618,9 @@ def choosing(shots, twitch):
     twitch.say("viewer", "!名言 換了語言")
     wait(lambda: "換了語言" in read(copy), "換語言後指令不變")
     say("英文版 OBS：介面是英文，原本的指令照樣能用")
+    text = report(page, "Copy diagnostic info", "Copied.", "What happened", ", en-US\n", "● Twitch connected: streamer", "Twitch access has expired, reconnect needed")
+    assert len(re.findall(r"\d\d-\d\d-\d\d\.txt\n", text)) == 3, "三次開 OBS 的記錄都要在裡面：\n" + text
+    say("診斷資訊裡有前兩次開 OBS 的記錄，包括授權失效")
 
     # 7. 複製之後關掉設定頁：OBS 存檔時才寫進設定。順便看英文的視窗
     see(page, "Latest: 換了語言")

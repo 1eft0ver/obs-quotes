@@ -21,7 +21,7 @@
 
 local ROLE, SHARED_PTR, SOURCE = ...
 
-local VERSION = "0.1.2"
+local VERSION = "0.1.3"
 -- Twitch 開發者後台註冊的應用程式，用戶端類型要選「公開」（Public）。這不是密鑰，可以公開。
 local CLIENT_ID = "5l48ik10a7hdhkvs3ih2y7ru2lt8gr"
 -- 自動更新只從這裡下載，而且只裝用這把公鑰驗證得過的檔案。私鑰不在 GitHub 上，所以 repo 或帳號被盜也發不出更新。
@@ -97,6 +97,16 @@ typedef struct { uint32_t size, time; } qc_last_input;
 int GetLastInputInfo(qc_last_input *);
 short GetAsyncKeyState(int);
 int GetWindowRect(void *, int *);
+
+int OpenClipboard(void *);
+int EmptyClipboard(void);
+void *SetClipboardData(uint32_t, void *);
+int CloseClipboard(void);
+void *GlobalAlloc(uint32_t, size_t);
+void *GlobalLock(void *);
+int GlobalUnlock(void *);
+void *GlobalFree(void *);
+int RtlGetVersion(uint32_t *);
 
 void *ShellExecuteW(void *, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *, int);
 int SHCreateDirectoryExW(void *, const wchar_t *, void *);
@@ -260,6 +270,14 @@ TEXT["zh-TW"] = {
   auto_update = "自動更新（下次開 OBS 時生效）",
   refresh = "重新整理這一頁",
 
+  group_report = "回報問題",
+  copy_report = "複製診斷資訊",
+  report_help = "按下去，再貼到信裡寄到 dev@etha.network。信裡會有三個問題，請填好再寄。\n"
+    .. "裡面有版本、目前的狀態、設定和最近的記錄，沒有名言內容和 Twitch 授權。",
+  report_copied = "已經複製。在信裡按 Ctrl+V 貼上，填好最前面的三個問題，再寄到 dev@etha.network",
+  report_failed = "沒辦法複製。可能有別的程式正在用剪貼簿，所以請再按一次",
+  report_form = "發生了什麼事，原本應該怎樣：\n\n大概幾點發生的：\n\n每次都會，還是偶爾：\n\n\n以下是診斷資訊，不用改",
+
   waiting_title = "等待 Twitch 授權",
   waiting = "已經在瀏覽器打開 Twitch 的授權頁。\n\n"
     .. "1. 確認網頁上的代碼是　{code}\n"
@@ -360,6 +378,14 @@ TEXT.en = {
   template_help = "You can use: {quote}, {date}, {streamer_name}, {clip_url}",
   auto_update = "Update automatically (takes effect the next time OBS opens)",
   refresh = "Refresh this page",
+
+  group_report = "Report a problem",
+  copy_report = "Copy diagnostic info",
+  report_help = "Press this, then paste it into an email to dev@etha.network. It starts with three questions, so please answer those before you send it.\n"
+    .. "It includes the version, current status, settings and recent log lines. It doesn't include any quotes or your Twitch authorization.",
+  report_copied = "Copied. Press Ctrl+V in an email to dev@etha.network, and answer the three questions at the top before you send it",
+  report_failed = "Couldn't copy it. Another program may be using the clipboard, so please press the button again",
+  report_form = "What happened, and what did you expect instead:\n\nRoughly what time it happened:\n\nDoes it happen every time or only sometimes:\n\n\nDiagnostic info (leave this part as it is)",
 
   waiting_title = "waiting for Twitch",
   waiting = "The Twitch authorization page is open in your browser.\n\n"
@@ -599,9 +625,11 @@ local function write_all(h, data)
   return true
 end
 
-function M.read_file(path)
+-- 有給 last 的話，太大的檔案只讀最後那幾個位元組
+function M.read_file(path, last)
   local h, err = open(path, READ, SHARE_ALL, OPEN_EXISTING)
   if not h then return nil, err end
+  if last then C.SetFilePointerEx(h, -last, nil, 2) end -- 檔案比較小的話會失敗，就從頭讀
   local parts, buf, got = {}, ffi.new("uint8_t[65536]"), ffi.new("uint32_t[1]")
   while C.ReadFile(h, buf, 65536, got, nil) ~= 0 and got[0] > 0 do
     parts[#parts + 1] = ffi.string(buf, got[0])
@@ -919,6 +947,23 @@ function M.newer_version(source, current, key)
   return number(version) > number(current) and version or nil
 end
 
+-- 診斷資訊會寄出去，所以拿掉路徑裡的 Windows 使用者名稱。profile：使用者的資料夾，例如 C:\Users\小明
+function M.hide_user(text, profile)
+  local name = profile:match("[^/\\]*$"):lower()
+  return (text:gsub("([/\\])([^/\\\r\n]+)", function(slash, part)
+    if part:lower() == name then return slash .. "…" end
+  end))
+end
+
+-- 從 OBS 的記錄檔挑出和這支腳本有關的那幾行，加上開始、停止串流的時間。最多留最後 max 行
+function M.log_lines(text, max)
+  local lines = {}
+  for line in text:gmatch("[^\r\n]+") do
+    if line:find("quotes-to-csv", 1, true) or line:find("==== Streaming St", 1, true) then lines[#lines + 1] = line end
+  end
+  return { unpack(lines, math.max(1, #lines - max + 1)) }
+end
+
 if ROLE == "test" then return M end
 
 --------------------------------------------------------------------------------
@@ -928,6 +973,7 @@ if ROLE == "test" then return M end
 local LOG_WARNING, LOG_INFO = 200, 300
 local obs_dll
 local function log(level, text)
+  text = text:gsub("%s*\n%s*", " | ") -- 一則只能有一行，診斷資訊是一行一行挑的
   if obs_dll == nil then
     local ok, lib = pcall(ffi.load, "obs")
     obs_dll = ok and lib or false
@@ -1015,6 +1061,7 @@ CLIENT_ID = TEST.client_id or CLIENT_ID
 
 -- Windows 的「文件」這類資料夾。可能在別的磁碟或 OneDrive，所以要問 Windows
 local DOCUMENTS, APP_DATA = "fdd39ad0-238f-46af-adb4-6c85480369c7", "3eb685db-65f9-4cf6-a03a-e3ef65729f3d"
+local PROFILE = "5e6c858f-0e22-4760-9afe-ea3317b67173"
 local function known_folder(id)
   local out = ffi.new("wchar_t *[1]")
   if ffi.load("shell32").SHGetKnownFolderPath(guid(id), 0, nil, out) ~= 0 then return nil end
@@ -1190,17 +1237,24 @@ end
 
 local function paragraph(lines) return '<p style="line-height:120%">' .. table.concat(lines, "<br>") .. "</p>" end
 
+-- lines：{ 記號, 文字 }，一行一個
+local function html(lines)
+  local out = {}
+  for i, line in ipairs(lines) do out[i] = marked(line[1], line[2]) end
+  return paragraph(out)
+end
+
 -- 「CSV 檔案」下面那一行。還沒檢查過（剛啟動、待命中）就是 nil
-local function csv_html(status)
-  if status.csv_error then return paragraph({ marked("▲", (status.csv_error:gsub("^%l", string.upper))) }) end
-  if status.csv_new then return paragraph({ marked("○", T("csv_new")) }) end
-  return status.csv_count and paragraph({ marked("●", T("csv_count", { count = status.csv_count })) })
+local function csv_line(status)
+  if status.csv_error then return { "▲", (status.csv_error:gsub("^%l", string.upper)) } end
+  if status.csv_new then return { "○", T("csv_new") } end
+  return status.csv_count and { "●", T("csv_count", { count = status.csv_count }) }
 end
 
 -- 設定頁最上面那幾行
 local function status_lines(status)
   local lines = {}
-  local function add(mark, text) lines[#lines + 1] = marked(mark, text) end
+  local function add(mark, text) lines[#lines + 1] = { mark, text } end
   local CHAT_MARK = { connected = "●", offline = "▲", not_found = "▲" }
   local AUTH_MARK = { ok = "●", expired = "▲" }
   local chat = status.chat == "connected" and status.not_live and "not_live" or status.chat
@@ -1226,8 +1280,9 @@ end
 
 -- 這個狀態畫在設定頁上的樣子，換成一個數字。worker 拿它和設定頁上的比，不一樣就是設定頁舊了
 local function page_mark(status)
-  local n = 0
-  for byte in (table.concat(status_lines(status), "\n") .. (csv_html(status) or "")):gmatch(".") do
+  local n, lines = 0, status_lines(status)
+  lines[#lines + 1] = csv_line(status)
+  for byte in html(lines):gmatch(".") do
     n = (n * 33 + byte:byte()) % 4294967291
   end
   return n + 2 -- 0 和 1 有別的意思
@@ -1332,6 +1387,7 @@ end
 --------------------------------------------------------------------------------
 
 local function run_worker(S)
+  log(LOG_INFO, "version " .. VERSION)
   local curl, shell32, crypt32 = ffi.load("libcurl"), ffi.load("shell32"), ffi.load("crypt32")
   curl.curl_global_init(3)
 
@@ -1638,6 +1694,7 @@ local function run_worker(S)
   local settings = {}
   local rows, rows_retry_at, csv_ready = {}, 0, false -- rows：還沒寫進檔案的
   local csv_err -- 寫不進檔案的原因，Windows 錯誤碼
+  local csv_logged -- 記錄檔裡最後寫的原因。每 3 秒會重試一次，一樣的就不重複記
   local backed_up = false -- 現在這個檔案，這次執行備份過了
 
   local function flush_rows()
@@ -1667,6 +1724,11 @@ local function run_worker(S)
       rows_retry_at, reason = now() + 3, reason or M.file_error(err)
     end
     status.csv_error = reason
+    if reason ~= csv_logged then
+      log(ok and LOG_INFO or LOG_WARNING, ok and "the CSV file can be written now"
+        or "can't write the CSV file: " .. (err and "Windows error " .. err or "its name doesn't end in .csv"))
+      csv_logged = reason
+    end
   end
 
   -- 選了別的檔案（chosen），或設定頁剛畫好（檔案可能被別的程式改過）：重新檢查一次
@@ -1868,6 +1930,12 @@ local function run_worker(S)
     end
   end
 
+  local chat_logged -- 重連一直失敗時，一樣的原因只記一次
+  local function log_chat(text)
+    if text ~= chat_logged then log(LOG_WARNING, text) end
+    chat_logged = text
+  end
+
   local function drop_previous()
     if previous then curl.curl_easy_cleanup(previous.handle) end
     previous = nil
@@ -1890,7 +1958,7 @@ local function run_worker(S)
     setopt(chat.handle, O.SSL_ENABLE_ALPN, 0)
     local rc = curl.curl_easy_perform(chat.handle)
     if rc ~= 0 then
-      log(LOG_WARNING, "could not connect to chat: " .. ffi.string(curl.curl_easy_strerror(rc)))
+      log_chat("could not connect to chat: " .. ffi.string(curl.curl_easy_strerror(rc)))
       return chat_close("offline")
     end
     chat.heard_at, chat.opened_at, chat.pinged, chat.answered = now(), now(), false, false
@@ -1906,28 +1974,38 @@ local function run_worker(S)
     chat_send("JOIN #" .. channel)
   end
 
+  -- 用了指令卻沒有記。原因一樣的一分鐘最多記一次，免得有人洗指令。不記觀眾是誰、說了什麼
+  local ignored = {} -- 原因 → { 上次記錄的時間, 在那之後又有幾次 }
+  local function log_ignored(why)
+    local last = ignored[why] or { -1000, 0 }
+    if now() - last[1] < 60 then
+      last[2] = last[2] + 1
+      return
+    end
+    log(LOG_INFO, "ignored a command: " .. why .. (last[2] > 0 and " (" .. last[2] .. " more since the last time this was logged)" or ""))
+    ignored[why] = { now(), 0 }
+  end
+
   local function on_line(line, conn)
     local m = M.parse_irc(line)
     if m.command == "PRIVMSG" then
+      local quote, id = m.nick and M.match_command(m.text, settings.command), m.tags.id
+      if not quote or id and seen_messages[id] then return end
+      if id then seen_messages[id] = true end
+      local source, sent_at = m.tags["source-room-id"], (tonumber(m.tags["tmi-sent-ts"]) or os.time() * 1000) / 1000
       -- 聯播聊天室（Shared Chat）會把別台的訊息也送過來，那是別台的名言
-      local source = m.tags["source-room-id"]
-      if source and source ~= "" and source ~= m.tags["room-id"] then return end
-      local quote = m.nick and M.match_command(m.text, settings.command)
-      local id = m.tags.id
-      if quote and not (id and seen_messages[id]) then
-        if id then seen_messages[id] = true end
-        local sent_at = (tonumber(m.tags["tmi-sent-ts"]) or os.time() * 1000) / 1000
-        if M.may_use(m.tags, settings) and not in_cooldown(sent_at) and (settings.allow_offline or is_live()) then
-          last_quote_at = sent_at
-          on_quote(m.nick, quote)
-        end
-      end
+      if source and source ~= "" and source ~= m.tags["room-id"] then return log_ignored("sent in another channel (Shared Chat)") end
+      if not M.may_use(m.tags, settings) then return log_ignored("the viewer's role isn't checked") end
+      if in_cooldown(sent_at) then return log_ignored("still in the cooldown") end
+      if not settings.allow_offline and not is_live() then return log_ignored("the channel isn't live") end
+      last_quote_at = sent_at
+      on_quote(m.nick, quote)
     elseif m.command == "PING" then
       chat_send("PONG :" .. m.text, conn)
     elseif conn ~= chat then
       return -- 舊連線只剩收訊息
     elseif m.command == "ROOMSTATE" and not chat.joined then
-      chat.joined, chat.delay = true, 1
+      chat.joined, chat.delay, chat_logged = true, 1, nil
       status.chat = "connected"
       if broadcaster.id ~= m.tags["room-id"] then broadcaster = { id = m.tags["room-id"] } end
       log(LOG_INFO, "recording chat #" .. channel .. (chat.identity and " as " .. chat.identity or " anonymously"))
@@ -1982,7 +2060,10 @@ local function run_worker(S)
       return
     end
 
-    if not receive(chat) then return chat_close("offline") end
+    if not receive(chat) then
+      log_chat("lost the connection to chat, reconnecting")
+      return chat_close("offline")
+    end
     if not chat.handle or S.stop ~= 0 then return end
 
     -- 電腦睡醒、網路換線時連線可能已經死了卻沒有通知：太久沒聲音就問一聲，沒有回應就重連
@@ -1996,8 +2077,15 @@ local function run_worker(S)
     elseif not chat.joined and now() - chat.opened_at > 10 then
       if chat.answered and chat.identity then -- 可能是這個帳號被頻道封鎖：匿名再試一次
         refused_channel = channel .. " " .. chat.identity
+        log_chat("could not join #" .. channel .. " as " .. chat.identity .. ", trying anonymously")
         chat_close("connecting", 0)
-      elseif chat.answered then chat_close("not_found", 60) else chat_close("offline") end
+      elseif chat.answered then
+        log_chat("could not find the channel #" .. channel)
+        chat_close("not_found", 60)
+      else
+        log_chat("chat did not answer")
+        chat_close("offline")
+      end
     end
   end
 
@@ -2158,13 +2246,19 @@ local S, worker
 local script_settings -- OBS 存的設定。只能在介面執行緒改
 local picks = 0 -- 使用者選過幾次 CSV。選到同一個檔案，路徑不會變
 
+-- OBS 放設定檔和場景檔的資料夾，結尾是 basic。OBS 沒有開放給 Lua，直接呼叫
+local function basic_folder()
+  local profile = ffi.load("obs-frontend-api").obs_frontend_get_current_profile_path()
+  local folder = ffi.string(profile):gsub("[/\\]profiles[/\\].*$", "")
+  ffi.load("obs").bfree(profile)
+  return folder
+end
+
 -- OBS 的腳本是跟著「場景群組」存的：切到沒加這個腳本的群組，它就不會啟動
 local function collections_without_script()
   local names = obs.obs_frontend_get_scene_collections() or {}
   if #names < 2 then return {} end
-  local profile = ffi.load("obs-frontend-api").obs_frontend_get_current_profile_path() -- OBS 沒有開放給 Lua，直接呼叫
-  local dir = ffi.string(profile):gsub("[/\\]profiles[/\\].*$", "") .. "/scenes/"
-  ffi.load("obs").bfree(profile)
+  local dir = basic_folder() .. "/scenes/"
   local file_name, current, missing = SCRIPT_FILE:match("[^/\\]+$"), obs.obs_frontend_get_current_scene_collection(), {}
   local handle = obs.os_opendir(dir)
   while handle do
@@ -2184,9 +2278,10 @@ end
 
 local ROLES = { "who_viewer", "who_subscriber", "who_vip", "who_moderator", "who_broadcaster" }
 
-local function status_html(status)
+-- status_lines 加上只有設定頁這邊才知道的
+local function page_lines(status)
   local lines = status_lines(status)
-  local function warn(text) lines[#lines + 1] = marked("▲", text) end
+  local function warn(text) lines[#lines + 1] = { "▲", text } end
   if SCRIPT_FILE:lower():find("[/\\]downloads[/\\]") then
     warn(T("in_downloads"))
   end
@@ -2196,7 +2291,82 @@ local function status_html(status)
   elseif #missing > 0 then
     warn(T("collections", { names = table.concat(missing, T("comma")) }))
   end
-  return paragraph(lines)
+  return lines
+end
+
+-- OBS 的記錄檔裡和這支腳本有關的，舊的在前面。OBS 會留最近幾次的，所以重開之後還看得到上次出了什麼事
+local MAX_LOG_LINES = 150
+local function recent_log()
+  local folder, names, found = basic_folder():gsub("[/\\]basic$", "") .. "\\logs\\", {}, ffi.new("qc_find_data")
+  local h = C.FindFirstFileW(wide(folder .. "*.txt"), found)
+  if h ~= ffi.cast("void *", -1) then
+    repeat names[#names + 1] = narrow(found.name) until C.FindNextFileW(h, found) == 0
+    C.FindClose(h)
+  end
+  table.sort(names) -- 檔名是開 OBS 的時間
+  local parts, left = {}, MAX_LOG_LINES
+  for i = #names, 1, -1 do
+    local lines = M.log_lines(M.read_file(folder .. names[i], 2^20) or "", left)
+    if #lines > 0 then table.insert(parts, 1, names[i] .. "\n" .. table.concat(lines, "\n")) end
+    left = left - #lines
+    if left <= 0 then break end
+  end
+  return #parts > 0 and table.concat(parts, "\n\n") or "no log"
+end
+
+-- 給使用者貼到信裡的。不能有名言內容、觀眾是誰、token
+local function report()
+  local status = S and read_status(S) or { chat = "starting", auth = "none", count = 0 }
+  status.last = nil
+  local windows = ffi.new("uint32_t[69]", 276) -- 第一格是大小
+  ffi.load("ntdll").RtlGetVersion(windows)
+  local out = { T("report_form"), "",
+    TITLE .. " " .. VERSION,
+    ("OBS %s, Windows %d (%d), %s"):format(obs.obs_get_version_string(), windows[3] >= 22000 and 11 or windows[1], windows[3], obs.obs_get_locale()),
+    os.date("%Y-%m-%d %H:%M:%S"), "" }
+  local function add(line) out[#out + 1] = line end
+  for _, line in ipairs(page_lines(status)) do add(line[1] .. " " .. line[2]) end
+  local csv = csv_line(status)
+  if csv then add(csv[1] .. " " .. csv[2]) end
+  add("")
+  local function value(name, get) add(T(name) .. " = " .. tostring(get(script_settings, name))) end
+  local function box(name, label) add((obs.obs_data_get_bool(script_settings, name) and "[x] " or "[ ] ") .. T(label or name)) end
+  for _, name in ipairs({ "channel", "command", "csv_path" }) do value(name, obs.obs_data_get_string) end
+  value("cooldown", obs.obs_data_get_int)
+  box("allow_offline")
+  for _, role in ipairs(ROLES) do box(role) end
+  box("clip", "group_clip")
+  value("clip_seconds", obs.obs_data_get_int)
+  box("reply", "group_reply")
+  value("template", obs.obs_data_get_string)
+  box("auto_update")
+  add("")
+  local ok, lines = pcall(recent_log)
+  add(ok and lines or "could not read the log: " .. tostring(lines))
+  return M.hide_user(table.concat(out, "\n"), known_folder(PROFILE) or "") .. "\n"
+end
+
+local function copy_text(text)
+  if TEST.clipboard then return M.write_file(TEST.clipboard, text) end -- 測試不能動到使用者的剪貼簿
+  text = wide((text:gsub("\n", "\r\n")))
+  local owner = C.CreateWindowExW(0, wide("Static"), nil, 0, 0, 0, 0, 0, ffi.cast("void *", -3), nil, nil, nil) -- 看不見的視窗。沒有的話，Windows 不收
+  local opened, copied = false, false
+  for _ = 1, 10 do -- 別的程式可能剛好在用
+    opened = C.OpenClipboard(owner) ~= 0
+    if opened then break end
+    C.Sleep(50)
+  end
+  if opened then
+    C.EmptyClipboard()
+    local memory = C.GlobalAlloc(2, ffi.sizeof(text)) -- 交給 Windows 之後就是它的，不用釋放
+    ffi.copy(C.GlobalLock(memory), text, ffi.sizeof(text))
+    C.GlobalUnlock(memory)
+    copied = C.SetClipboardData(13, memory) ~= nil -- CF_UNICODETEXT
+    if not copied then C.GlobalFree(memory) end
+    C.CloseClipboard()
+  end
+  C.DestroyWindow(owner)
+  return copied
 end
 
 local function send_settings(settings)
@@ -2233,7 +2403,7 @@ local function refresh_page(props, just_pressed)
   local status = S and read_status(S) or { chat = "starting", auth = "none", count = 0 }
   if just_pressed then status.login = "waiting" end -- worker 還沒開始連結，先畫成連結中
   follow_copy(status)
-  obs.obs_property_set_description(obs.obs_properties_get(props, "status"), status_html(status))
+  obs.obs_property_set_description(obs.obs_properties_get(props, "status"), html(page_lines(status)))
   local linked, connect = status.auth == "ok", obs.obs_properties_get(props, "connect")
   obs.obs_property_set_description(connect, T(linked and "switch_account" or "connect"))
   obs.obs_property_set_visible(connect, status.chat ~= "standby")
@@ -2241,9 +2411,9 @@ local function refresh_page(props, just_pressed)
   local allow = obs.obs_properties_get(props, "allow")
   obs.obs_property_set_description(allow, T("allow", { channel = status.foreign or "" }))
   obs.obs_property_set_visible(allow, status.foreign ~= nil)
-  local csv, html = obs.obs_properties_get(props, "csv_status"), csv_html(status)
-  obs.obs_property_set_description(csv, html or "")
-  obs.obs_property_set_visible(csv, html ~= nil)
+  local csv, line = obs.obs_properties_get(props, "csv_status"), csv_line(status)
+  obs.obs_property_set_description(csv, line and html({ line }) or "")
+  obs.obs_property_set_visible(csv, line ~= nil)
   if S then S.shown = page_mark(status) end
   return true
 end
@@ -2333,6 +2503,18 @@ function script_properties()
   add_help(reply, "template_help")
   obs.obs_properties_add_group(page, "reply", T("group_reply"), obs.OBS_GROUP_CHECKABLE, reply)
   obs.obs_properties_add_bool(page, "auto_update", T("auto_update"))
+
+  local help = obs.obs_properties_create()
+  obs.obs_properties_add_button(help, "copy_report", T("copy_report"), function(props)
+    local ok, copied = pcall(function() return copy_text(report()) end)
+    if not ok then log(LOG_WARNING, "could not collect the diagnostic info: " .. tostring(copied)) end
+    local line = ok and copied and { "●", T("report_copied") } or { "▲", T("report_failed") }
+    obs.obs_property_set_description(obs.obs_properties_get(props, "report_help1"), html({ line }))
+    return true
+  end)
+  add_help(help, "report_help")
+  obs.obs_properties_add_group(page, "report", T("group_report"), obs.OBS_GROUP_NORMAL, help)
+
   -- 使用者平常不用按，所以放在最下面。不能拿掉或藏起來：run_refresh 靠按它來重畫，沒畫出來的按鈕按不到
   obs.obs_properties_add_button(page, "refresh", T("refresh"), function(props)
     if S and is_blocked(S) then return false end -- 使用者按不到，是 run_refresh 正要按時剛好開了「瀏覽」

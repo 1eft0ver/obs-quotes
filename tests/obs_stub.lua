@@ -28,6 +28,7 @@ obslua = {
   obs_data_set_default_string = set_default, obs_data_set_default_bool = set_default, obs_data_set_default_int = set_default,
   obs_data_set_string = function(data, name, v) data[name] = v end,
   obs_data_erase = function(data, name) data[name] = nil end,
+  obs_get_version_string = function() return "33.0.3" end,
   obs_get_locale = function() return os.getenv("QTC_LOCALE") or "zh-TW" end,
   obs_properties_create = function() return {} end,
   obs_properties_add_text = add, obs_properties_add_path = add, obs_properties_add_int_slider = add,
@@ -46,13 +47,19 @@ obslua = {
   obs_frontend_get_scene_collections = function() return { "主要" } end,
 }
 
--- 這個程式庫在 OBS 外面用不了。給一個假的主視窗，自動更新設定頁的那條執行緒才會跑（這裡沒有腳本視窗，找不到按鈕就會結束）
+-- 這兩個程式庫在 OBS 外面用不了。給一個假的主視窗，自動更新設定頁的那條執行緒才會跑（這裡沒有腳本視窗，找不到按鈕就會結束）。
+-- 記錄都寫到 stderr，別的執行緒的也是
 local ffi = require("ffi")
 local load = ffi.load
-function ffi.load(name)
-  if name ~= "obs-frontend-api" then return load(name) end
-  return { obs_frontend_get_main_window_handle = function() return ffi.cast("void *", 1) end }
-end
+local profile = ffi.new("char[?]", 1000, os.getenv("QTC_PROFILE") or "")
+local fake = {
+  ["obs-frontend-api"] = {
+    obs_frontend_get_main_window_handle = function() return ffi.cast("void *", 1) end,
+    obs_frontend_get_current_profile_path = function() return profile end,
+  },
+  obs = { bfree = function() end, blog = function(_, _, text) io.stderr:write(text, "\n") end },
+}
+function ffi.load(name) return fake[name] or load(name) end
 
 assert(loadstring(source, path))()
 
@@ -91,6 +98,7 @@ function show(name)
   local prop = open_page()[name]
   return (prop.visible and "" or "(隱藏)") .. shown(prop)
 end
+function last(name) return shown(page[name]) end -- 不重開設定頁，看現在畫著什麼
 function click(name)
   open_page()
   page[name].extra(page, page[name])

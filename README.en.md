@@ -198,7 +198,7 @@ If a new version causes trouble, copy `%APPDATA%\obs-studio\plugin_config\quotes
 
 ## Troubleshooting
 
-Open **Tools → Scripts** and click `quotes-to-csv.lua`. The current status is at the top, and orange lines need your attention. If it looks stuck, press **Refresh this page** at the bottom.
+Open **Tools → Scripts** and click `quotes-to-csv.lua`. The current status is at the top, and orange lines need your attention. If it looks stuck, press **Refresh this page** at the bottom. If nothing here helps, [report the problem](#report-a-problem).
 
 | What you see | What to do |
 |---|---|
@@ -219,6 +219,30 @@ Open **Tools → Scripts** and click `quotes-to-csv.lua`. The current status is 
 | The command does nothing for some viewers | Make sure their role is checked under **Who can use the command**. If you set a cooldown, they may have sent theirs right after another quote |
 | Nothing is recorded | Check that the current scene collection [has the script](#6-add-it-to-your-other-scene-collections). OBS doesn't load scripts in Safe Mode |
 
+## Report a problem
+
+Send an email to dev@etha.network with the diagnostic info and a description of what happened.
+
+1. Open **Tools → Scripts** and click `quotes-to-csv.lua`.
+2. Scroll to the bottom of the settings page and press **Copy diagnostic info**.
+3. Press Ctrl+V in your email, then answer the three questions at the top:
+   - **What happened, and what you expected instead.** For example: "A viewer typed `!quote good night`. It was saved to the CSV, but there was no reply in chat."
+   - **Roughly what time it happened**, so it can be matched to the log.
+   - **Whether it happens every time or only sometimes.**
+4. If you can see the problem on screen, attach a screenshot. Make sure it doesn't show a Twitch authorization code.
+
+It's fine if you've already reloaded the script or restarted OBS. The diagnostic info covers the last few times you opened OBS.
+
+| Included | Not included |
+|---|---|
+| The versions of the script, OBS and Windows | What the quotes say, or who the viewers are |
+| The status and all settings on the settings page, including your Twitch account, the channel, where your CSV is and the names of your scene collections | Your Twitch authorization and password |
+| The lines about this script from the OBS log, and when you started and stopped streaming | The rest of the OBS log, such as your hardware and source names |
+
+Your Windows user name is replaced with "…" in file paths. The button only copies the text and never sends it, so you can read it first and delete anything you'd rather not share.
+
+**If OBS won't open, or the settings page doesn't show up:** paste `%APPDATA%\obs-studio\logs` into the address bar of File Explorer and open the newest file in Notepad. Copy the lines that contain `quotes-to-csv` into your email, and answer the three questions above. Don't send the whole file, because it lists your hardware, source names and folder locations.
+
 ## Uninstall
 
 1. Press **Disconnect Twitch**.
@@ -233,7 +257,7 @@ Four columns: `Timestamp`, `Username`, `Quote`, `Clip` (empty when there is no c
 
 ## Privacy
 
-OBS Quotes has no server, and the author can't see or access any data about you or your viewers.
+OBS Quotes has no server, and the author can't see or access any data about you or your viewers unless you send it.
 
 | Data | Where it is kept | For how long |
 |---|---|---|
@@ -242,12 +266,13 @@ OBS Quotes has no server, and the author can't see or access any data about you 
 
 - The clip title (the quote itself) and the chat reply are sent to Twitch, where viewers can see both. You can turn them off.
 - Update checks contact GitHub, which sees your IP address, as any web page you open does. Turn off automatic updates to stop this.
+- **Copy diagnostic info** only copies to your clipboard. The author sees it only if you send it. See [what's in it](#report-a-problem).
 - Nothing is sold, shared or analyzed.
 - Viewers who want a quote removed should ask the streamer, who can delete that row from the CSV. Also remove it from the copies in `quotes-backup`, and delete the clip and chat reply.
 - Consider telling viewers on your channel page that messages sent with the command are saved.
 
 ## Contact
 
-Questions, suggestions, security problems and privacy requests: dev@etha.network
+Questions, suggestions, security problems and privacy requests: dev@etha.network. If something isn't working, please [include the diagnostic info](#report-a-problem).
 
 OBS Quotes is an independent project and is not affiliated with Twitch, the OBS Project or Streamlabs.

@@ -164,4 +164,15 @@ eq(M.parse_irc(":tmi.twitch.tv NOTICE * :Login authentication failed").text, "Lo
 eq(M.parse_irc(":tmi.twitch.tv RECONNECT").command, "RECONNECT")
 eq(M.parse_irc("").command, nil)
 
+-- 診斷資訊
+local home = "C:\\Users\\Ann Lee"
+eq(M.hide_user("C:/Users/Ann Lee/Documents/a.csv\nC:\\USERS\\ann lee\\x", home), "C:/Users/…/Documents/a.csv\nC:\\USERS\\…\\x")
+eq(M.hide_user("D:/Ann Lee 2/a.csv Ann Lee", home), "D:/Ann Lee 2/a.csv Ann Lee")
+eq(M.hide_user("C:\\Users\\小明\\文件\\a.csv", "C:\\Users\\小明"), "C:\\Users\\…\\文件\\a.csv")
+eq(M.hide_user("a/b//c", ""), "a/b//c")
+local logged = "1: CPU Name: x\r\n2: [quotes-to-csv] a\r\n3: ==== Streaming Start ====\r\n4: - source: 'x'\r\n5: Loaded lua script: quotes-to-csv.lua"
+eq(table.concat(M.log_lines(logged, 9), "|"), "2: [quotes-to-csv] a|3: ==== Streaming Start ====|5: Loaded lua script: quotes-to-csv.lua")
+eq(table.concat(M.log_lines(logged, 2), "|"), "3: ==== Streaming Start ====|5: Loaded lua script: quotes-to-csv.lua")
+eq(#M.log_lines("", 9), 0)
+
 eq(M.escape_html('<img src="//x/y">&'), "&lt;img src=&quot;//x/y&quot;&gt;&amp;")
