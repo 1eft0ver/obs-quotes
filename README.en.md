@@ -119,6 +119,8 @@ OBS Quotes only asks for three permissions: reading chat, sending messages from 
 
 ![The whole settings page](docs/settings-en.png)
 
+Changes take effect right away. You don't need to press Enter or reload the script. The page updates itself too, so you won't normally need **Refresh this page** at the bottom.
+
 | Setting | What it does |
 |---|---|
 | Channel URL or username | You can usually leave it empty to record the account you connected. Fill it in only if you want to keep quote recording separate from the account you stream with, or to record and clip quotes for someone else's channel. See [What to enter for the channel](#what-to-enter-for-the-channel) |
@@ -144,7 +146,7 @@ Open the channel in your browser and paste the whole URL. You can also enter jus
 | Save quotes without connecting to Twitch | None | Your channel |
 | Record someone else's chat | Yours | Their channel |
 
-If the channel isn't the account you connected, only quotes are saved at first. To get clips and replies there too, press **Refresh status**, then **Allow clips and replies in (channel)**. This extra step is there because a scene collection someone gave you could otherwise use your account in another channel. You won't have to do it again unless you change the channel or reconnect your account.
+If the channel isn't the account you connected, only quotes are saved at first. A few seconds after you enter the channel, a button called **Allow clips and replies in (channel)** shows up near the top. Press it if you want clips and replies there too. This extra step is there because a scene collection someone gave you could otherwise use your account in another channel. You won't have to do it again unless you change the channel or reconnect your account.
 
 **Keeping it separate from the account you stream with:** the other account creates the clips and sends the replies, so your channel must allow it to clip. If you limit clips to followers or subscribers, it has to follow or subscribe too.
 
@@ -196,7 +198,7 @@ If a new version causes trouble, copy `%APPDATA%\obs-studio\plugin_config\quotes
 
 ## Troubleshooting
 
-Open **Tools → Scripts**, click `quotes-to-csv.lua` and press **Refresh status**. Orange lines need your attention.
+Open **Tools → Scripts** and click `quotes-to-csv.lua`. The current status is at the top, and orange lines need your attention. If it looks stuck, press **Refresh this page** at the bottom.
 
 | What you see | What to do |
 |---|---|

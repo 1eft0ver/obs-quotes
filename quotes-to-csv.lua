@@ -12,7 +12,7 @@
 --             也在自己的執行緒，才不會擋住 worker。
 --             不能開在設定頁的按鈕裡：對話框開著時 OBS 被關掉或切換場景群組，腳本會在自己的函式
 --             還沒返回時被卸載，OBS 就當掉。
---   "refresh" 狀態變了，讓開著的設定頁更新。做完就結束。
+--   "refresh" 設定頁上的內容和現在的狀態不一樣了，讓它重畫。關著就等它打開，做完就結束。
 -- 它們的 Lua 環境互相獨立，只透過一塊共用記憶體（qc_shared）交換設定與狀態。
 --
 -- 使用者看得到的文字都在下面的 TEXT，記錄檔一律用英文。要加一種語言，複製一份 en 來翻譯就好。
@@ -21,7 +21,7 @@
 
 local ROLE, SHARED_PTR, SOURCE = ...
 
-local VERSION = "0.1.1"
+local VERSION = "0.1.2"
 -- Twitch 開發者後台註冊的應用程式，用戶端類型要選「公開」（Public）。這不是密鑰，可以公開。
 local CLIENT_ID = "5l48ik10a7hdhkvs3ih2y7ru2lt8gr"
 -- 自動更新只從這裡下載，而且只裝用這把公鑰驗證得過的檔案。私鑰不在 GitHub 上，所以 repo 或帳號被盜也發不出更新。
@@ -80,6 +80,7 @@ int MoveFileExW(const wchar_t *, const wchar_t *, uint32_t);
 int DeleteFileW(const wchar_t *);
 int CopyFileW(const wchar_t *, const wchar_t *, int);
 int SetFileAttributesW(const wchar_t *, uint32_t);
+int GetFileAttributesExW(const wchar_t *, int, void *);
 typedef struct { uint32_t attributes, created[2], accessed[2], written[2], size[2], reserved[2]; wchar_t name[260], short_name[14]; } qc_find_data;
 void *FindFirstFileW(const wchar_t *, qc_find_data *);
 int FindNextFileW(void *, qc_find_data *);
@@ -92,6 +93,9 @@ int PostMessageW(void *, uint32_t, uintptr_t, intptr_t);
 void *CreateWindowExW(uint32_t, const wchar_t *, const wchar_t *, uint32_t, int, int, int, int, void *, void *, void *, void *);
 int DestroyWindow(void *);
 void *GetForegroundWindow(void);
+typedef struct { uint32_t size, time; } qc_last_input;
+int GetLastInputInfo(qc_last_input *);
+short GetAsyncKeyState(int);
 int GetWindowRect(void *, int *);
 
 void *ShellExecuteW(void *, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *, int);
@@ -129,6 +133,8 @@ typedef int (__stdcall *qc_com_condition)(void *, int, qc_variant, void ***);
 typedef int (__stdcall *qc_com_find)(void *, int, void *, void ***);
 typedef int (__stdcall *qc_com_pattern)(void *, int, const void *, void ***);
 typedef int (__stdcall *qc_com_invoke)(void *);
+typedef int (__stdcall *qc_com_get)(void *, int *);
+typedef int (__stdcall *qc_com_item)(void *, int, void ***);
 
 typedef struct { uint32_t size; uint8_t *data; } qc_blob;
 int CryptProtectData(qc_blob *, const wchar_t *, qc_blob *, void *, void *, uint32_t, qc_blob *);
@@ -161,8 +167,8 @@ typedef struct {
   int stop;                                        /* 設定頁 → worker：結束 */
   int connect, login, cancel, decline, logout, allow; /* 設定頁、對話框 → worker：每按一次加 1 */
   int copied;                                      /* 對話框 → worker：CSV 複製好了，每次加 1 */
-  int early;                                       /* 設定頁 → worker：在有結果之前就畫好了，每次加 1 */
   int look;                                        /* 設定頁 → worker：剛畫好，請重新檢查 CSV，每次加 1 */
+  uint32_t mark, shown;                            /* 現在的狀態、設定頁上畫的（page_mark）。shown 是 0 表示沒畫過，1 是一定要重畫 */
   int settings_rev, settings_len, status_len, copy_len;
   int streaming;                                   /* 設定頁 → worker：這個 OBS 正在開播 */
   double stream_started;                           /* 設定頁 → worker：這個 OBS 開播的時間（開機後幾秒），0 是不知道 */
@@ -226,7 +232,6 @@ TEXT["zh-TW"] = {
   connect = "連結 Twitch 帳號",
   switch_account = "改用別的 Twitch 帳號",
   disconnect = "中斷 Twitch 連結",
-  refresh = "更新狀態",
   group_record = "記錄",
   channel = "頻道網址或 Twitch ID",
   channel_help = "通常留空，只有當你想要把名言紀錄與開台帳號分開，或是替別人的頻道記錄與剪輯名言時，才需要填寫。",
@@ -253,6 +258,7 @@ TEXT["zh-TW"] = {
   template = "內容",
   template_help = "可以用：{quote} 名言、{date} 日期、{streamer_name} 實況主、{clip_url} 剪輯網址",
   auto_update = "自動更新（下次開 OBS 時生效）",
+  refresh = "重新整理這一頁",
 
   waiting_title = "等待 Twitch 授權",
   waiting = "已經在瀏覽器打開 Twitch 的授權頁。\n\n"
@@ -327,7 +333,6 @@ TEXT.en = {
   connect = "Connect Twitch account",
   switch_account = "Use a different Twitch account",
   disconnect = "Disconnect Twitch",
-  refresh = "Refresh status",
   group_record = "Recording",
   channel = "Channel URL or username",
   channel_help = "You can usually leave this empty. Fill it in only if you want to keep quote recording separate from the account you stream with, or to record and clip quotes for someone else's channel.",
@@ -354,6 +359,7 @@ TEXT.en = {
   template = "Message",
   template_help = "You can use: {quote}, {date}, {streamer_name}, {clip_url}",
   auto_update = "Update automatically (takes effect the next time OBS opens)",
+  refresh = "Refresh this page",
 
   waiting_title = "waiting for Twitch",
   waiting = "The Twitch authorization page is open in your browser.\n\n"
@@ -602,6 +608,13 @@ function M.read_file(path)
   end
   C.CloseHandle(h)
   return table.concat(parts)
+end
+
+-- 修改時間和大小，有變就是檔案被改過。沒有這個檔案是 nil
+function M.file_stamp(path)
+  local info = ffi.new("uint32_t[9]") -- WIN32_FILE_ATTRIBUTE_DATA
+  if C.GetFileAttributesExW(wide(path), 0, info) == 0 then return nil end
+  return table.concat({ info[5], info[6], info[7], info[8] }, " ")
 end
 
 -- 先寫到旁邊再換過去：中途斷電也不會留下寫一半的檔案。
@@ -1041,47 +1054,183 @@ end
 -- OBS 前面有視窗擋著，例如按「瀏覽」開的。這時候重畫設定頁，那個視窗會跟著不見
 local function is_blocked(S) return C.IsWindow(S.main_window) ~= 0 and C.IsWindowEnabled(S.main_window) == 0 end
 
--- 替使用者按設定頁的「更新狀態」。OBS 沒有辦法讓腳本自己重畫設定頁，所以走 Windows 的無障礙介面（UI Automation）。
--- 腳本視窗沒開就什麼都不做。要有自己的執行緒：在介面執行緒會等自己，在 worker 會耽誤聊天室。
+-- 替使用者按設定頁最下面的「重新整理這一頁」。OBS 沒有辦法讓腳本自己重畫設定頁，所以走 Windows 的無障礙介面（UI Automation）。
+-- 要有自己的執行緒：在介面執行緒會等自己，在 worker 會耽誤聊天室。
 local function run_refresh(S)
   ffi.load("ole32").CoInitializeEx(nil, 0)
-  local held, out = {}, ffi.new("void **[1]")
+  local held, out, number, pid = {}, ffi.new("void **[1]"), ffi.new("int[1]"), ffi.new("uint32_t[1]")
   local function keep(result) -- 呼叫成功就留下拿到的物件，最後一起釋放
-    if result ~= 0 or out[0] == nil then return nil end
-    held[#held + 1] = out[0]
-    return out[0]
+    local object = out[0]
+    out[0] = nil
+    if result ~= 0 or object == nil then return nil end
+    held[#held + 1] = object
+    return object
   end
+  local function release(count) -- 只留前面幾個
+    for i = #held, count + 1, -1 do
+      method(held[i], 2, "qc_com_release")(held[i])
+      held[i] = nil
+    end
+  end
+
+  -- 使用者正在用這個視窗的話，等他停手：重畫會漏掉正在打的字、打斷拉到一半的滑桿，按鈕也可能移位，讓他按到別的
+  local function wait_for_pause(hwnd, ms)
+    local input = ffi.new("qc_last_input", { 8 })
+    while S.stop == 0 and C.GetForegroundWindow() == hwnd do
+      C.GetLastInputInfo(input)
+      local idle = (tonumber(C.GetTickCount64()) - input.time) % 2^32 -- input.time 只有 32 位元，49 天會歸零一次
+      local dragging = C.GetAsyncKeyState(1) < 0 or C.GetAsyncKeyState(2) < 0
+      if idle >= ms and idle < 2^31 and not dragging then return end -- 特別大的話，是輸入的時間比現在晚了一點點
+      C.Sleep(50)
+    end
+  end
+
   local function find_and_press()
     local automation = keep(ffi.load("ole32").CoCreateInstance(guid("e22ad333-b25f-460c-83d0-0581107395c9"), nil, 1,
       guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a"), out))
     if not automation then return end
     method(automation, 59, "qc_com_number")(automation, 0) -- 不要先把腳本視窗搶到最前面。搶不到時還會白等 2 秒
-    local NAME, INVOKE, DESCENDANTS, VT_BSTR = 30005, 10000, 4, 8
-    local oleaut32 = ffi.load("oleaut32")
-    local name = ffi.new("qc_variant", { type = VT_BSTR, value = oleaut32.SysAllocString(wide(T("refresh"))) })
-    out[0] = nil
-    local condition = keep(method(automation, 23, "qc_com_condition")(automation, NAME, name, out))
-    oleaut32.SysFreeString(ffi.cast("wchar_t *", name.value))
-    if not condition then return end
-    while is_blocked(S) and S.stop == 0 do C.Sleep(100) end
-    local pid, hwnd = ffi.new("uint32_t[1]"), C.FindWindowExW(nil, nil, nil, nil)
-    while hwnd ~= nil and S.stop == 0 do
-      C.GetWindowThreadProcessId(hwnd, pid)
-      if pid[0] == C.GetCurrentProcessId() and C.IsWindowVisible(hwnd) ~= 0 and hwnd ~= S.main_window then
-        out[0] = nil
-        local window = keep(method(automation, 6, "qc_com_from_handle")(automation, hwnd, out))
-        out[0] = nil
-        local button = window and keep(method(window, 5, "qc_com_find")(window, DESCENDANTS, condition, out))
-        out[0] = nil
-        local press_it = button and keep(method(button, 14, "qc_com_pattern")(button, INVOKE, guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"), out))
-        if press_it then return method(press_it, 3, "qc_com_invoke")(press_it) end
+    local NAME, FOCUSABLE, INVOKE, DESCENDANTS, VT_BSTR, VT_BOOL = 30005, 30009, 10000, 4, 8, 11
+    local CHECK_BOX, TEXT_BOX, SLIDER, NUMBER_BOX = 50002, 50004, 50015, 50016
+    local function condition(property, type, value)
+      return keep(method(automation, 23, "qc_com_condition")(automation, property, ffi.new("qc_variant", { type = type, value = value }), out))
+    end
+    local function named(text)
+      local name = ffi.load("oleaut32").SysAllocString(wide(text))
+      local result = condition(NAME, VT_BSTR, name)
+      ffi.load("oleaut32").SysFreeString(name)
+      return result
+    end
+    local is_button, is_ours, is_focusable = named(T("refresh")), named(T("channel")), condition(FOCUSABLE, VT_BOOL, ffi.cast("void *", 0xFFFF))
+    if not is_button or not is_ours or not is_focusable then return end
+
+    local function get(element, slot) return method(element, slot, "qc_com_get")(element, number) == 0 and number[0] or nil end
+    local function find(window, what) return keep(method(window, 5, "qc_com_find")(window, DESCENDANTS, what, out)) end
+    -- 選著別支腳本時不能按：它可能也有一個同名的按鈕
+    local function find_button(window) return find(window, is_ours) and find(window, is_button) end
+    -- 設定頁上的欄位，和游標在第幾個。只看欄位：按鈕會變多變少，腳本視窗的分頁標籤則是一直說游標在它那裡
+    local IS_FIELD = { [CHECK_BOX] = true, [TEXT_BOX] = true, [SLIDER] = true, [NUMBER_BOX] = true }
+    local function find_fields(window)
+      local fields, array = {}, keep(method(window, 6, "qc_com_find")(window, DESCENDANTS, is_focusable, out))
+      for i = 1, array and get(array, 3) or 0 do
+        local element = keep(method(array, 4, "qc_com_item")(array, i - 1, out))
+        local type = element and get(element, 21)
+        if IS_FIELD[type] then
+          fields[#fields + 1] = element
+          if get(element, 26) == 1 then fields.focused, fields.is_text = #fields, type == TEXT_BOX end
+        end
       end
-      hwnd = C.FindWindowExW(nil, hwnd, nil, nil)
+      return fields
+    end
+
+    -- 設定頁在這個視窗裡的話就重畫。回傳有沒有找到
+    local function refresh(hwnd)
+      local window = keep(method(automation, 6, "qc_com_from_handle")(automation, hwnd, out))
+      if not window or not find_button(window) then return false end
+      -- 在欄位裡打字會停下來想，用輸入法選字也是，所以等久一點
+      wait_for_pause(hwnd, find_fields(window).is_text and 1500 or 500)
+      if S.stop ~= 0 or is_blocked(S) then return true end
+      local before, button = find_fields(window), find_button(window)
+      local press_it = button and keep(method(button, 14, "qc_com_pattern")(button, INVOKE, guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"), out))
+      if not press_it then return true end
+      method(press_it, 3, "qc_com_invoke")(press_it)
+      -- 重畫之後游標會不見，接著打的字也是，所以放回同一個欄位。只在使用者正在用這個視窗時做，不然會把它叫到最前面
+      for _ = 1, before.focused and 60 or 0 do
+        C.Sleep(25)
+        if C.GetForegroundWindow() ~= hwnd or S.stop ~= 0 then break end
+        if get(before[before.focused], 26) ~= 1 then -- 游標不在原本的欄位了：重畫好了，或使用者自己換了地方
+          local after = find_fields(window)
+          if not after.focused and #after == #before and C.GetForegroundWindow() == hwnd then
+            local field = after[before.focused]
+            method(field, 3, "qc_com_invoke")(field) -- SetFocus
+          end
+          break
+        end
+      end
+      return true
+    end
+
+    -- 一直看有沒有新打開的視窗，直到畫好為止。腳本視窗關掉再打開，OBS 會沿用原本的畫面，所以不能只看一次。
+    -- 看過的視窗 10 秒後再看一次：沒找到也可能是 OBS 正在忙，沒有回答
+    local kept, looked = #held, {} -- looked：開著的視窗上次是什麼時候看的
+    while S.stop == 0 and S.shown ~= S.mark do
+      local open, now, hwnd = {}, tonumber(C.GetTickCount64()), not is_blocked(S) and C.FindWindowExW(nil, nil, nil, nil) or nil
+      while hwnd ~= nil do
+        C.GetWindowThreadProcessId(hwnd, pid)
+        if pid[0] == C.GetCurrentProcessId() and C.IsWindowVisible(hwnd) ~= 0 and hwnd ~= S.main_window then
+          local id = tostring(hwnd)
+          open[id] = looked[id]
+          if now - (looked[id] or 0) > 10000 then
+            if refresh(hwnd) then return end
+            open[id] = now
+            release(kept)
+          end
+        end
+        hwnd = C.FindWindowExW(nil, hwnd, nil, nil)
+      end
+      looked = open
+      C.Sleep(250)
     end
   end
   local ok, err = pcall(find_and_press)
-  for i = #held, 1, -1 do method(held[i], 2, "qc_com_release")(held[i]) end
+  release(0)
   if not ok then log(LOG_WARNING, "could not refresh the settings page: " .. tostring(err)) end
+end
+
+--------------------------------------------------------------------------------
+-- 設定頁上的狀態
+--------------------------------------------------------------------------------
+
+local function marked(mark, text)
+  text = M.escape_html(text)
+  if mark == "▲" then return '<span style="color:#d9822b">▲ ' .. text .. "</span>" end
+  if mark == "●" then return '<span style="color:#3fa45b">●</span> ' .. text end
+  return mark .. " " .. text
+end
+
+local function paragraph(lines) return '<p style="line-height:120%">' .. table.concat(lines, "<br>") .. "</p>" end
+
+-- 「CSV 檔案」下面那一行。還沒檢查過（剛啟動、待命中）就是 nil
+local function csv_html(status)
+  if status.csv_error then return paragraph({ marked("▲", (status.csv_error:gsub("^%l", string.upper))) }) end
+  if status.csv_new then return paragraph({ marked("○", T("csv_new")) }) end
+  return status.csv_count and paragraph({ marked("●", T("csv_count", { count = status.csv_count })) })
+end
+
+-- 設定頁最上面那幾行
+local function status_lines(status)
+  local lines = {}
+  local function add(mark, text) lines[#lines + 1] = marked(mark, text) end
+  local CHAT_MARK = { connected = "●", offline = "▲", not_found = "▲" }
+  local AUTH_MARK = { ok = "●", expired = "▲" }
+  local chat = status.chat == "connected" and status.not_live and "not_live" or status.chat
+  add(CHAT_MARK[chat] or "○", T("chat_" .. chat, { channel = status.channel or "", count = status.count }))
+  if status.last then add("　", T("last_quote", { quote = status.last })) end
+  if status.chat ~= "standby" and status.chat ~= "starting" then -- 待命時，帳號由另一個 OBS 管；剛啟動時還沒讀授權檔
+    local auth = status.login == "waiting" and "connecting" or status.auth == "declined" and "none" or status.auth
+    add(AUTH_MARK[auth] or "○", T("auth_" .. auth, { account = status.account or "" }))
+  end
+  if status.foreign then add("▲", T("foreign", { channel = status.foreign })) end
+  if status.nobody then add("▲", T("nobody")) end
+  if status.csv_error then add("▲", T("csv_error", { reason = status.csv_error })) end
+  if status.backup_error then add("▲", T("backup_error", { reason = status.backup_error })) end
+  if status.clip_error then add("▲", T("clip_error", { reason = status.clip_error })) end
+  if status.reply_error then add("▲", T("reply_error", { reason = status.reply_error })) end
+  if status.update_error then
+    add("▲", T("update_failed", { version = status.update_version, reason = status.update_error }))
+  elseif status.update_version then
+    add("●", T("update_ready", { version = status.update_version }))
+  end
+  return lines
+end
+
+-- 這個狀態畫在設定頁上的樣子，換成一個數字。worker 拿它和設定頁上的比，不一樣就是設定頁舊了
+local function page_mark(status)
+  local n = 0
+  for byte in (table.concat(status_lines(status), "\n") .. (csv_html(status) or "")):gmatch(".") do
+    n = (n * 33 + byte:byte()) % 4294967291
+  end
+  return n + 2 -- 0 和 1 有別的意思
 end
 
 --------------------------------------------------------------------------------
@@ -1197,15 +1346,17 @@ local function run_worker(S)
 
   local status = { chat = "starting", auth = "none", login_attempt = 0, count = 0 }
   local published
+  local marked_at -- S.mark 上次改變的時間
   local function publish()
     local text = M.json_encode(status)
-    if text ~= published then
-      write_box(S, "status", text)
-      published = text
-    end
+    if text == published then return end
+    write_box(S, "status", text)
+    published = text
+    local mark = page_mark(M.json_decode(text)) -- 和設定頁用同一份內容來算
+    if mark ~= S.mark then S.mark, marked_at = mark, now() end
   end
 
-  local handled = { connect = 0, login = 0, cancel = 0, decline = 0, logout = 0, allow = 0, copied = 0, early = 0, look = 0 }
+  local handled = { connect = 0, login = 0, cancel = 0, decline = 0, logout = 0, allow = 0, copied = 0, look = 0 }
   local function pressed(button)
     if S[button] == handled[button] then return false end
     handled[button] = S[button]
@@ -1340,15 +1491,22 @@ local function run_worker(S)
     end
   end
 
+  -- 設定頁畫好就不會自己變，所以畫在上面的和現在的狀態不一樣時，要讓它重畫
   local refresher
-  local refresh_at -- 什麼時候要更新開著的設定頁
+  local old_since, retry_at, delay = nil, 0, 1
   local function refresh_tick()
     if refresher and join(refresher, 0) then refresher = nil end
-    if refresh_at and now() >= refresh_at and not refresher then
-      refresh_at = nil
-      publish()
-      if S.main_window ~= nil then refresher = spawn("refresh", S, SOURCE) end -- 設定頁沒打開過，就不用更新
+    if S.shown == 0 or S.shown == S.mark then
+      old_since, retry_at, delay = nil, 0, 1
+      return
     end
+    old_since = old_since or now()
+    if refresher or now() < retry_at then return end
+    -- 等狀態停下來再畫，才不會連畫好幾次。連線通常一秒就有結果，不用先畫成「正在連線」。但是最多等兩秒
+    local settle = (status.chat == "connecting" or status.chat == "starting") and 2 or 0.5
+    if now() - math.max(marked_at, old_since) < settle and now() - old_since < 2 then return end
+    retry_at, delay = now() + delay, math.min(delay * 2, 60) -- 按一次就夠。萬一按了沒用，越隔越久才再試
+    refresher = spawn("refresh", S, SOURCE)
   end
 
   local function ask_reconnect()
@@ -1425,7 +1583,6 @@ local function run_worker(S)
     login, dismiss_until = nil, now() + 5
     status.login, status.login_error, status.code, status.uri = result, reason, nil, nil
     publish() -- 對話框一關就會來看結果，要先放好
-    refresh_at = now()
   end
 
   local function start_login(attempt)
@@ -1482,7 +1639,6 @@ local function run_worker(S)
   local rows, rows_retry_at, csv_ready = {}, 0, false -- rows：還沒寫進檔案的
   local csv_err -- 寫不進檔案的原因，Windows 錯誤碼
   local backed_up = false -- 現在這個檔案，這次執行備份過了
-  local page_early = false -- 設定頁畫好時還沒有結果，之後一定會再更新一次
 
   local function flush_rows()
     if not settings.csv_path or now() < rows_retry_at or (csv_ready and #rows == 0) then return end
@@ -1510,20 +1666,25 @@ local function run_worker(S)
     else
       rows_retry_at, reason = now() + 3, reason or M.file_error(err)
     end
-    if status.csv_error ~= reason then -- 例如使用者把 Excel 關掉了
-      status.csv_error = reason
-      if not page_early then refresh_at = now() end
-    end
+    status.csv_error = reason
   end
 
-  -- 選了別的檔案（chosen），或設定頁剛畫好（檔案可能被別的程式改過）：重新檢查一次。
-  -- 結果和設定頁上的不一樣才更新設定頁，不然會一直重畫
+  -- 選了別的檔案（chosen），或設定頁剛畫好（檔案可能被別的程式改過）：重新檢查一次
   local function check_csv(chosen)
-    local count, backup_error = status.csv_count, status.backup_error
     if chosen then backed_up, status.backup_error = false, nil end
     csv_ready, rows_retry_at = false, 0
     flush_rows()
-    if (status.csv_count ~= count or status.backup_error ~= backup_error) and not page_early then refresh_at = now() end
+  end
+
+  -- 檔案被別的程式改過，例如在 Excel 刪掉幾則，也要重新檢查，設定頁上的則數才會對
+  local csv_stamp, watch_at = nil, 0
+  local function watch_csv()
+    if S.shown == 0 or not csv_ready or now() < watch_at then return end
+    watch_at = now() + 2
+    local stamp = M.file_stamp(settings.csv_path)
+    if stamp == csv_stamp then return end
+    csv_stamp = stamp
+    check_csv()
   end
 
   local copier -- 問要不要複製 CSV 的對話框，path 是在問哪個檔案
@@ -1542,7 +1703,7 @@ local function run_worker(S)
         settings.csv_path = read_box(S, "copy")
         status.csv_from, status.csv_to = path, settings.csv_path -- OBS 存的設定要由設定頁那邊改
         use_csv(true)
-        refresh_at = now()
+        if S.shown ~= 0 then S.shown = 1 end -- 欄位裡的路徑也要換掉
         log(LOG_INFO, "the CSV file is not writable, now using a copy")
       end
     end
@@ -1721,7 +1882,7 @@ local function run_worker(S)
   end
 
   local function chat_open()
-    status.chat = "connecting"
+    if status.chat ~= "offline" and status.chat ~= "not_found" then status.chat = "connecting" end -- 重連時照舊，不要一直變來變去
     publish()
     chat.handle = curl.curl_easy_init()
     common_options(chat.handle, URL.irc)
@@ -1767,7 +1928,6 @@ local function run_worker(S)
       return -- 舊連線只剩收訊息
     elseif m.command == "ROOMSTATE" and not chat.joined then
       chat.joined, chat.delay = true, 1
-      if status.login == "done" then refresh_at = now() end -- 剛連結的帳號接上聊天室了
       status.chat = "connected"
       if broadcaster.id ~= m.tags["room-id"] then broadcaster = { id = m.tags["room-id"] } end
       log(LOG_INFO, "recording chat #" .. channel .. (chat.identity and " as " .. chat.identity or " anonymously"))
@@ -1879,8 +2039,9 @@ local function run_worker(S)
       status.csv_from, status.csv_to = nil, nil
     end
     local changed = settings.csv_path and new.csv_path ~= settings.csv_path
-    -- 設定頁每打一個字就更新一次，等停下來再套用，免得頻道名稱打到一半就去連。選檔案不是用打的，不用等
-    if applied ~= 0 and not changed and not picked and now() - changed_at < 1.5 then return end
+    -- 用打的欄位，等停下來再套用，免得頻道名稱打到一半就去連
+    local typed = new.channel ~= settings.channel or new.command ~= settings.command or new.template ~= settings.template
+    if applied ~= 0 and typed and not changed and not picked and now() - changed_at < 1 then return end
     settings, applied = new, seen
     if changed or picked then use_csv(changed) end
     status.nobody = not (new.who_viewer or new.who_subscriber or new.who_vip or new.who_moderator or new.who_broadcaster) or nil
@@ -1898,12 +2059,7 @@ local function run_worker(S)
       set_auth("ok", auth)
     end
     status.foreign = auth and auth.user_id and broadcaster.id and not may_act() and (settings.clip or settings.reply) and channel or nil
-    -- 剛加入或重新載入腳本時，設定頁比 worker 早畫好，會停在「正在啟動」。等有結果再更新一次
-    if pressed("early") then page_early = true end
     if pressed("look") then check_csv() end
-    if page_early and status.chat ~= "starting" and status.chat ~= "standby" and status.chat ~= "connecting" then
-      page_early, refresh_at = false, now()
-    end
   end
 
   local function auth_tick()
@@ -1936,8 +2092,6 @@ local function run_worker(S)
     publish()
     C.Sleep(500)
     pressed("connect") -- 待命時不能連結。先消掉，免得接手後突然跳出視窗
-    if pressed("early") then refresh_at = now() end
-    page_early = true -- 接手之後，設定頁也不能還停在「先待命」
     guard("refresh", refresh_tick)
   end
 
@@ -1955,6 +2109,7 @@ local function run_worker(S)
     guard("authorization", auth_tick)
     guard("chat", chat_tick)
     guard("saving", flush_rows)
+    guard("watching", watch_csv)
     guard("live", live_tick)
     guard("update", update_tick)
     guard("status", publish)
@@ -1968,7 +2123,7 @@ local function run_worker(S)
   rows_retry_at = 0
   guard("saving", flush_rows)
   if #rows > 0 then M.write_file(UNSAVED_FILE, table.concat(rows)) end
-  if refresher and not join(refresher, 0) then
+  if refresher and not join(refresher, 300) then
     -- 它在等介面執行緒，介面執行緒在等我們結束，等下去 OBS 會停住。讓它自己做完：
     -- 它還會用到 S 和 LuaJIT，所以 S 不釋放，LuaJIT 的 DLL 也固定住，關 OBS 時才不會當掉
     S.stop = 2
@@ -2027,58 +2182,22 @@ local function collections_without_script()
   return missing
 end
 
-local function marked(mark, text)
-  text = M.escape_html(text)
-  if mark == "▲" then return '<span style="color:#d9822b">▲ ' .. text .. "</span>" end
-  if mark == "●" then return '<span style="color:#3fa45b">●</span> ' .. text end
-  return mark .. " " .. text
-end
+local ROLES = { "who_viewer", "who_subscriber", "who_vip", "who_moderator", "who_broadcaster" }
 
-local function paragraph(lines) return '<p style="line-height:120%">' .. table.concat(lines, "<br>") .. "</p>" end
-
--- 「CSV 檔案」下面那一行。還沒檢查過（剛啟動、待命中）就是 nil
-local function csv_html(status)
-  if status.csv_error then return paragraph({ marked("▲", (status.csv_error:gsub("^%l", string.upper))) }) end
-  if status.csv_new then return paragraph({ marked("○", T("csv_new")) }) end
-  return status.csv_count and paragraph({ marked("●", T("csv_count", { count = status.csv_count })) })
-end
-
-local function status_html(status, just_pressed)
-  local lines = {}
-  local function add(mark, text) lines[#lines + 1] = marked(mark, text) end
-  local CHAT_MARK = { connected = "●", offline = "▲", not_found = "▲" }
-  local AUTH_MARK = { ok = "●", expired = "▲" }
-  local chat = status.chat == "connected" and status.not_live and "not_live" or status.chat
-  add(CHAT_MARK[chat] or "○", T("chat_" .. chat, { channel = status.channel or "", count = status.count }))
-  if status.last then add("　", T("last_quote", { quote = status.last })) end
-  if status.chat ~= "standby" and status.chat ~= "starting" then -- 待命時，帳號由另一個 OBS 管；剛啟動時還沒讀授權檔
-    local auth = (just_pressed or status.login == "waiting") and "connecting" or status.auth == "declined" and "none" or status.auth
-    add(AUTH_MARK[auth] or "○", T("auth_" .. auth, { account = status.account or "" }))
-  end
-  if status.foreign then add("▲", T("foreign", { channel = status.foreign })) end
-  if status.nobody then add("▲", T("nobody")) end
-  if status.csv_error then add("▲", T("csv_error", { reason = status.csv_error })) end
-  if status.backup_error then add("▲", T("backup_error", { reason = status.backup_error })) end
-  if status.clip_error then add("▲", T("clip_error", { reason = status.clip_error })) end
-  if status.reply_error then add("▲", T("reply_error", { reason = status.reply_error })) end
-  if status.update_error then
-    add("▲", T("update_failed", { version = status.update_version, reason = status.update_error }))
-  elseif status.update_version then
-    add("●", T("update_ready", { version = status.update_version }))
-  end
+local function status_html(status)
+  local lines = status_lines(status)
+  local function warn(text) lines[#lines + 1] = marked("▲", text) end
   if SCRIPT_FILE:lower():find("[/\\]downloads[/\\]") then
-    add("▲", T("in_downloads"))
+    warn(T("in_downloads"))
   end
   local ok, missing = pcall(collections_without_script)
   if not ok then
     log(LOG_WARNING, "could not check scene collections: " .. tostring(missing))
   elseif #missing > 0 then
-    add("▲", T("collections", { names = table.concat(missing, T("comma")) }))
+    warn(T("collections", { names = table.concat(missing, T("comma")) }))
   end
   return paragraph(lines)
 end
-
-local ROLES = { "who_viewer", "who_subscriber", "who_vip", "who_moderator", "who_broadcaster" }
 
 local function send_settings(settings)
   if not S then return end
@@ -2112,8 +2231,9 @@ end
 
 local function refresh_page(props, just_pressed)
   local status = S and read_status(S) or { chat = "starting", auth = "none", count = 0 }
+  if just_pressed then status.login = "waiting" end -- worker 還沒開始連結，先畫成連結中
   follow_copy(status)
-  obs.obs_property_set_description(obs.obs_properties_get(props, "status"), status_html(status, just_pressed))
+  obs.obs_property_set_description(obs.obs_properties_get(props, "status"), status_html(status))
   local linked, connect = status.auth == "ok", obs.obs_properties_get(props, "connect")
   obs.obs_property_set_description(connect, T(linked and "switch_account" or "connect"))
   obs.obs_property_set_visible(connect, status.chat ~= "standby")
@@ -2124,6 +2244,7 @@ local function refresh_page(props, just_pressed)
   local csv, html = obs.obs_properties_get(props, "csv_status"), csv_html(status)
   obs.obs_property_set_description(csv, html or "")
   obs.obs_property_set_visible(csv, html ~= nil)
+  if S then S.shown = page_mark(status) end
   return true
 end
 
@@ -2180,11 +2301,6 @@ function script_properties()
   end
   obs.obs_properties_add_button(page, "allow", T("allow", { channel = "" }), press_and_wait("allow", "foreign"))
   obs.obs_properties_add_button(page, "disconnect", T("disconnect"), press_and_wait("logout", "auth"))
-  obs.obs_properties_add_button(page, "refresh", T("refresh"), function(props)
-    if S and is_blocked(S) then return false end -- 使用者按不到，是 run_refresh 正要按時剛好開了「瀏覽」
-    if S then press(S, "look") end
-    return refresh_page(props)
-  end)
 
   local record = obs.obs_properties_create()
   obs.obs_properties_add_text(record, "channel", T("channel"), obs.OBS_TEXT_DEFAULT)
@@ -2217,9 +2333,13 @@ function script_properties()
   add_help(reply, "template_help")
   obs.obs_properties_add_group(page, "reply", T("group_reply"), obs.OBS_GROUP_CHECKABLE, reply)
   obs.obs_properties_add_bool(page, "auto_update", T("auto_update"))
+  -- 使用者平常不用按，所以放在最下面。不能拿掉或藏起來：run_refresh 靠按它來重畫，沒畫出來的按鈕按不到
+  obs.obs_properties_add_button(page, "refresh", T("refresh"), function(props)
+    if S and is_blocked(S) then return false end -- 使用者按不到，是 run_refresh 正要按時剛好開了「瀏覽」
+    if S then press(S, "look") end
+    return refresh_page(props)
+  end)
 
-  local chat = S and read_status(S).chat
-  if chat == "starting" or chat == "connecting" then press(S, "early") end -- 先按再畫，中間有結果也不會漏掉更新
   if S then press(S, "look") end
   refresh_page(page)
   return page

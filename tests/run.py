@@ -707,6 +707,10 @@ def case_broken_csv(c):
     c.see("正在記錄 streamer")
     c.twitch.say("d", "!名言 第四則")
     assert [r[2] for r in c.rows(4)] == ["第一則", "第二則", "第三則", "第四則"]
+    # 設定頁開過之後，檔案被別的程式改了會自己發現，不用等下一則名言或再打開設定頁
+    head, rest = read(c.csv).split("\n", 1)
+    save(c.csv, rest)
+    wait(lambda: read(c.csv) == head + "\n" + rest, "標題列自己補回去", 5)
     c.stop()
 
 
@@ -1174,12 +1178,12 @@ def case_who(c):
     c.rows(5)
     for role in ("viewer", "subscriber", "vip"):
         c.host.call("change", "who_" + role, False)
-    time.sleep(2)  # 改完設定 1.5 秒後才套用
+    time.sleep(0.5)  # 等它套用
     everyone("只剩 MOD 和實況主")
     assert [r[1] for r in c.rows(7)[5:]] == ["moderator", "broadcaster"]
     c.host.call("change", "cooldown", 60)
     c.host.call("change", "who_moderator", False)
-    time.sleep(2)
+    time.sleep(0.5)
     everyone("只剩實況主")
     assert [r[1] for r in c.rows(7)[5:]] == ["moderator", "broadcaster"], "前一則才剛記，還在冷卻"
     c.twitch.say("a", "!名言 冷卻完", role="", sent_at=time.time() + 61)
