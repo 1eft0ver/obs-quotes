@@ -25,7 +25,7 @@ local VERSION = "0.1.2"
 -- Twitch 開發者後台註冊的應用程式，用戶端類型要選「公開」（Public）。這不是密鑰，可以公開。
 local CLIENT_ID = "5l48ik10a7hdhkvs3ih2y7ru2lt8gr"
 -- 自動更新只從這裡下載，而且只裝用這把公鑰驗證得過的檔案。私鑰不在 GitHub 上，所以 repo 或帳號被盜也發不出更新。
--- 發佈方式見 tools/release.py。
+-- 簽章的工具只放在維護者自己的電腦上。
 local UPDATE_URL = "https://github.com/1eft0ver/obs-quotes/releases/latest/download/quotes-to-csv.lua"
 local UPDATE_KEY = "c39fb9aa1192165b48c139337a9712ee11d6d007630cf77c9956308c7e9fd451023c4035c6401167fbb533cddbfe4b422fc12d994e806c8adfc310e0e9824293"
 local SCOPES = "chat:read user:write:chat clips:edit"

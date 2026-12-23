@@ -4,4 +4,5 @@ __pycache__/
 *.sync-conflict-*
 # 只給維護者自己的電腦用
 /handoffs/
+/tools/
 /CLAUDE.md

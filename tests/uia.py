@@ -1,4 +1,4 @@
-"""透過 Windows 的無障礙介面（UI Automation）操作 OBS 的視窗，不會把視窗叫到最前面。給 real_obs.py 和 tools/screenshots.py 用。
+"""透過 Windows 的無障礙介面（UI Automation）操作 OBS 的視窗，不會把視窗叫到最前面。給 real_obs.py 用。
 也可以直接對正在用的 OBS 用：
 
     python tests\\uia.py <視窗代碼>           列出看得到的文字，欄位後面加上裡面填的內容，和游標是不是在那裡
